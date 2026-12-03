@@ -40,6 +40,19 @@ async def main():
                         assert not value.isError, (name, value.content)
                         assert value.structuredContent["source"] == "Synthetic demo data"
                     print(f"{name}: PASS ({repeats} calls)")
+                if repeats == 1:
+                    args = {**CALLS["get_training_summary"], "compare_to": {
+                        "start_date": "2026-10-27", "end_date": "2026-10-27"}}
+                    value = await session.call_tool("get_training_summary", args)
+                    assert not value.isError, value.content
+                    assert value.structuredContent["source"] == "Synthetic demo data"
+                    comparison = value.structuredContent["comparison"]
+                    assert comparison["current"]["period_start"] == DAY
+                    assert comparison["reference"]["period_start"] == "2026-10-27"
+                    assert comparison["current_minus_reference"] == {
+                        "activity_count": 0, "distance_metres": 0.0,
+                        "duration_seconds": 0.0, "running_pace_seconds_per_km": None}
+                    print("Optional training period comparison: PASS")
 
 
 if __name__ == "__main__":

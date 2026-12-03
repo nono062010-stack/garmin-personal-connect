@@ -1,6 +1,6 @@
 from client import ActivityQueryError, activity_query, activity_page
-from aggregation import summarize_activities
-from metrics import DEMO, SOURCE, activity_details, activity_history, history, snapshot
+from aggregation import compare_activities, summarize_activities
+from metrics import DEMO, SOURCE, activity_details, activity_history, date_value, history, snapshot
 
 TOOL_NAME = "list_activities"
 
@@ -29,8 +29,10 @@ EXTRA_TOOLS = {
         ["activity_id"],
     ),
     "get_training_summary": (
-        "Calculate weekly, monthly, or yearly totals; pace uses paired running duration and distance.",
-        {**DATES, "grouping": {"type": "string", "enum": ["week", "month", "year"]}},
+        "Calculate calendar-period totals and optionally compare two equal-length date ranges.",
+        {**DATES, "grouping": {"type": "string", "enum": ["week", "month", "year"]},
+         "compare_to": {"type": "object", "properties": DATES, "required": list(DATES),
+                        "additionalProperties": False}},
         [*DATES, "grouping"],
     ),
     "get_daily_snapshot": (
@@ -53,6 +55,20 @@ def call_extra(name, arguments, provider):
     grouping = arguments["grouping"]
     if type(grouping) is not str or grouping not in ("week", "month", "year"):
         raise ActivityQueryError("Choose week, month, or year grouping.")
-    records = activity_history(provider, arguments["start_date"], arguments["end_date"])
-    return {"source": SOURCE if provider is not None else DEMO,
-            **summarize_activities(records, grouping)}
+    start, end = arguments["start_date"], arguments["end_date"]
+    source = SOURCE if provider is not None else DEMO
+    if "compare_to" not in arguments:
+        return {"source": source, **summarize_activities(activity_history(provider, start, end), grouping)}
+
+    reference = arguments["compare_to"]
+    if not isinstance(reference, dict) or set(reference) != set(DATES):
+        raise ActivityQueryError("Provide comparison start_date and end_date.")
+    current_range = date_value(start), date_value(end)
+    reference_range = date_value(reference["start_date"]), date_value(reference["end_date"])
+    days = (current_range[1] - current_range[0]).days
+    if not 0 <= days < 366 or days != (reference_range[1] - reference_range[0]).days:
+        raise ActivityQueryError("Compare ordered ranges of equal length, up to 366 calendar days each.")
+    records = activity_history(provider, start, end)
+    reference_records = activity_history(provider, reference["start_date"], reference["end_date"])
+    return {"source": source, **summarize_activities(records, grouping),
+            "comparison": compare_activities(records, reference_records, current_range, reference_range)}
