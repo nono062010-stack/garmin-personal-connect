@@ -1,0 +1,51 @@
+name: Synthetic checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: synthetic-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: python -m pip install -r windows/server/requirements.txt
+      - run: python -m unittest discover -s windows/server -p 'test_*.py'
+      - run: npm ci
+        working-directory: cloud
+      - run: npm exec -- wrangler deploy --dry-run --config wrangler.toml
+        working-directory: cloud
+      - run: |
+          npm exec -- wrangler dev --local --config wrangler.portable.toml > /tmp/garmin-worker-ci.log 2>&1 &
+          worker=$!
+          trap 'kill "$worker" 2>/dev/null || true' EXIT
+          for _ in {1..40}; do
+            if curl --silent --output /dev/null http://127.0.0.1:8787/mcp; then
+              python verify.py
+              exit
+            fi
+            sleep 1
+          done
+          cat /tmp/garmin-worker-ci.log
+          exit 1
+        working-directory: cloud
+
