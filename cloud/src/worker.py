@@ -21,7 +21,7 @@ class SyntheticSleepFixture:
                 "sleepEndTimestampGMT", "avgHeartRate", "avgSleepStress", "averageSpO2Value",
                 "lowestSpO2Value", "averageRespirationValue", "lowestRespirationValue",
                 "highestRespirationValue")},
-            "sleepScores": {"overall": {"value": 82}},
+            "sleepScores": {"overall": {"value": 83}},
         } for i in range((last-first).days + 1)]
 VERSIONS = ("2025-03-26", "2025-06-18", "2025-11-25")
 TOOLS = {**EXTRA_TOOLS, "list_activities": (
