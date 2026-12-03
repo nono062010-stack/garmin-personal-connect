@@ -70,5 +70,13 @@ def call_extra(name, arguments, provider):
         raise ActivityQueryError("Compare ordered ranges of equal length, up to 366 calendar days each.")
     records = activity_history(provider, start, end)
     reference_records = activity_history(provider, reference["start_date"], reference["end_date"])
+    comparison = compare_activities(records, reference_records, current_range, reference_range)
+    comparison["provenance"] = {
+        "input_source": source,
+        "input_kind": "synthetic_fixture" if provider is None else "recorded_activity_summary",
+        "output_kind": "calculated",
+        "units": {"distance_metres": "m", "duration_seconds": "s",
+                  "running_pace_seconds_per_km": "s/km", "percentage_change": "%"},
+    }
     return {"source": source, **summarize_activities(records, grouping),
-            "comparison": compare_activities(records, reference_records, current_range, reference_range)}
+            "comparison": comparison}

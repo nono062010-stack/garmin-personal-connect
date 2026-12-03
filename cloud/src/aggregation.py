@@ -105,7 +105,7 @@ def compare_activities(current_rows, reference_rows, current_range, reference_ra
     current = summarize_range(current_rows, current_range)
     reference = summarize_range(reference_rows, reference_range)
     keys = ("activity_count", "distance_metres", "duration_seconds", "running_pace_seconds_per_km")
-    deltas = {}
+    deltas, changes, availability = {}, {}, {}
     for key in keys:
         left, right = current[key], reference[key]
         missing_field = {"distance_metres": "distance", "duration_seconds": "duration",
@@ -113,9 +113,17 @@ def compare_activities(current_rows, reference_rows, current_range, reference_ra
         complete = missing_field is None or not (
             current["missing"][missing_field] or reference["missing"][missing_field])
         deltas[key] = round(left - right, 3) if complete and left is not None and right is not None else None
+        changes[key] = round(100 * deltas[key] / right, 3) if deltas[key] is not None and right else None
+        availability[key] = (
+            "missing_inputs" if left is None or right is None else
+            "partial_inputs" if not complete else
+            "zero_reference" if not right else "available"
+        )
     return {
         "current": {**current, "period_end": current_range[1].isoformat()},
         "reference": {**reference, "period_end": reference_range[1].isoformat()},
         "current_minus_reference": deltas,
+        "percentage_change": changes,
+        "availability": availability,
         "method": "Calculated from recorded activity summaries. Missing inputs suppress the affected delta. A negative pace delta means faster running.",
     }

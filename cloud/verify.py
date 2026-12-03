@@ -52,6 +52,10 @@ async def main():
                     assert comparison["current_minus_reference"] == {
                         "activity_count": 0, "distance_metres": 0.0,
                         "duration_seconds": 0.0, "running_pace_seconds_per_km": None}
+                    assert comparison["percentage_change"]["distance_metres"] == 0.0
+                    assert comparison["availability"]["running_pace_seconds_per_km"] == "missing_inputs"
+                    assert comparison["provenance"]["input_kind"] == "synthetic_fixture"
+                    assert comparison["provenance"]["output_kind"] == "calculated"
                     print("Optional training period comparison: PASS")
 
 
