@@ -16,6 +16,8 @@ npm exec -- wrangler deploy --dry-run --config wrangler.toml
 
 For the loopback smoke test, start `npm exec -- wrangler dev --local --config wrangler.portable.toml`, then run `python verify.py` in `cloud`. This uses a public synthetic fixture marker and the production configuration must never point at that adapter.
 
+For hosted release checks from your phone, use the authenticated synthetic MCP connection and record the sleep score for November 3, 2026 before promotion, after promotion, and after rollback.
+
 ## Production approval and rollback
 
 GitHub Actions only tests and validates the bundle. It has no deployment credentials. The Cloudflare account owner reviews a specific passing commit from their phone before approving production in Cloudflare. Keep preview URLs and automatic production promotion off. Do not enable a Cloudflare Git integration until its production build is configured to upload a version without assigning traffic and this behavior is verified. Confirm the uploaded version retains all existing OAuth bindings before promotion. GitHub Free does not supply protected private deployment environments with required reviewers.
