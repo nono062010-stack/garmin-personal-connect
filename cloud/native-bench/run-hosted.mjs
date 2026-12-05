@@ -7,6 +7,8 @@ import {setTimeout as delay} from "node:timers/promises";
 
 const origin = process.env.GARMIN_FIXTURE_ORIGIN;
 assert.match(origin ?? "", /^https:\/\/garmin-native-isolated-benchmark\.[a-z0-9-]+\.workers\.dev$/);
+const coldCase=process.env.GARMIN_COLD_CASE;
+if(coldCase!==undefined) assert.ok(["3","11","13"].includes(coldCase));
 const directory=fileURLToPath(new URL(".",import.meta.url));
 const require=createRequire(process.env.WRANGLER_PACKAGE ?? new URL("../package.json",import.meta.url));
 const wrangler=require.resolve("wrangler/package.json").replace(/package\.json$/,"bin/wrangler.js");
@@ -98,8 +100,12 @@ try{
     calls.push(entry);
     await delay(350);
   }
-  // Probe the first request with an authenticated tool call, then exercise both representations.
+  // A fresh deployment is used only for an explicitly requested cold case.
   const sleep=spec.cases[5];
+  if(coldCase!==undefined){
+    const item=spec.cases[Number(coldCase)];
+    await invoke(item.name,"tools/call",{name:item.name,arguments:item.arguments},{expected:item.expected});
+  }else{
   await invoke("large sleep","tools/call",{name:sleep.name,arguments:sleep.arguments},{expected:sleep.expected});
   for(let repeat=0;repeat<5;repeat++){
     for(const i of [0,1,2,3,4,5,10,11,12,13]){
@@ -121,6 +127,7 @@ try{
   const wrong=valid.split(".");
   wrong[2]=(wrong[2][0]==="A"?"B":"A")+wrong[2].slice(1);
   await invoke("invalid signature","ping",{}, {token:wrong.join("."),expect:401});
+  }
   for(let i=0;i<50&&traces.size<calls.length;i++)await delay(200);
   const stats=values=>{
     if(!values.length)return null;

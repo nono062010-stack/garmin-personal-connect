@@ -109,6 +109,38 @@ const candidateRequest=new Request(candidateOrigin+"/mcp",make("ping",{},
   await token({aud:candidateOrigin+"/mcp"})));
 assert.equal((await verifyHandler(candidateRequest.clone(),env)).status,404);
 assert.equal((await verifyHandler(candidateRequest,candidateEnv)).status,200);
+const stagingOrigin="https://garmin-native-isolated-chatgpt.account.workers.dev";
+const stagingIssuer="https://synthetic.eu.auth0.com/";
+const digest=await crypto.subtle.digest("SHA-256",Buffer.from(env.FIXTURE_USER));
+const stagingEnv={AUTH0_STAGING:"true",STAGING_ORIGIN:stagingOrigin,AUTH0_ISSUER:stagingIssuer,
+  OAUTH_CLIENT_ID:"staging-client",OWNER_SUB_SHA256:Buffer.from(digest).toString("hex")};
+let jwksReads=0;
+const stagingHandler=createHandler(fixtures,undefined,undefined,async (url,options)=>{
+  assert.equal(url,stagingIssuer+".well-known/jwks.json");
+  assert.equal(options.redirect,"error");
+  jwksReads++;
+  return Response.json({keys:[{...JSON.parse(env.FIXTURE_PUBLIC_JWK),kid:env.FIXTURE_KID}]});
+});
+const stagingToken=patch=>token({iss:stagingIssuer,aud:stagingOrigin+"/mcp",
+  client_id:stagingEnv.OAUTH_CLIENT_ID,...patch});
+const stage=async (method,params,patch={})=>stagingHandler(new Request(stagingOrigin+"/mcp",
+  make(method,params,await stagingToken(patch))),stagingEnv);
+assert.equal((await stage("ping",{}, {sub:"other-user"})).status,401);
+assert.equal((await stage("ping",{}, {client_id:"other-client"})).status,401);
+assert.equal((await stage("ping",{}, {aud:origin+"/mcp"})).status,401);
+assert.equal(jwksReads,0);
+const discovered=(await (await stage("tools/list",{})).json()).result.tools;
+assert.equal(discovered.length,5);
+assert.deepEqual(discovered.find(tool=>tool.name==="get_health_history").inputSchema
+  .properties.response_format.enum,["compatible","structured_only"]);
+const history=fixtures.cases[5];
+const compact=await stage("tools/call",{name:history.name,arguments:{
+  ...history.arguments,response_format:"structured_only"}});
+const structured=(await compact.json()).result;
+assert.deepEqual(structured.content,[]);
+assert.deepEqual(structured.structuredContent,history.expected);
+assert.equal(jwksReads,1);
+console.log("Auth0-shaped staging: signature, subject/client pins, metadata and structured-only assertions passed");
 console.log(JSON.stringify({fixtureParity:fixtures.cases.length, tools:fixtures.tools.length,
                             negativeAuthCases:9}));
 if (process.argv.includes("--workerd")) {
