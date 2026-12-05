@@ -34,6 +34,11 @@ jobs:
       - run: python -m unittest discover -s analysis_tools -p 'test_*.py'
       - run: npm ci
         working-directory: cloud
+      - run: |
+          python native-bench/fixtures.py > native-bench/fixtures.generated.json
+          node native-bench/bench.mjs --workerd
+          python native-bench/fixtures.py --benchmark
+        working-directory: cloud
       - run: npm exec -- wrangler deploy --dry-run --config wrangler.toml
         working-directory: cloud
       - run: |

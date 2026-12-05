@@ -1,0 +1,129 @@
+import assert from "node:assert/strict";
+import {readFile} from "node:fs/promises";
+import {fileURLToPath} from "node:url";
+import {performance} from "node:perf_hooks";
+import {createRequire} from "node:module";
+import {spawn} from "node:child_process";
+import {setTimeout as delay} from "node:timers/promises";
+import {createHandler} from "./worker.mjs";
+
+const fixtures = JSON.parse((await readFile(new URL("./fixtures.generated.json", import.meta.url), "utf8")).replace(/^\uFEFF/, ""));
+const origin = "http://127.0.0.1:8791";
+const now = Math.floor(Date.now() / 1000);
+const pair = await crypto.subtle.generateKey({name:"RSASSA-PKCS1-v1_5", modulusLength:2048,
+  publicExponent:new Uint8Array([1,0,1]), hash:"SHA-256"}, true, ["sign","verify"]);
+const env = {FIXTURE_BENCHMARK:"true", FIXTURE_KID:"fixture-key", FIXTURE_ISSUER:"https://synthetic.invalid/",
+  FIXTURE_USER:"fixture-owner", FIXTURE_CLIENT:"fixture-client",
+  FIXTURE_PUBLIC_JWK:JSON.stringify(await crypto.subtle.exportKey("jwk", pair.publicKey))};
+const claims = {iss:env.FIXTURE_ISSUER, sub:env.FIXTURE_USER, client_id:env.FIXTURE_CLIENT,
+  aud:origin+"/mcp", scope:"garmin:read", exp:now+3600};
+async function token(patch = {}) {
+  const head = Buffer.from(JSON.stringify({alg:"RS256",typ:"at+jwt",kid:env.FIXTURE_KID})).toString("base64url");
+  const payload = Buffer.from(JSON.stringify({...claims,...patch})).toString("base64url");
+  const clear = head+"."+payload;
+  const signature = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", pair.privateKey, Buffer.from(clear));
+  return clear+"."+Buffer.from(signature).toString("base64url");
+}
+const valid = await token();
+const make = (method, params, bearer=valid) => new Request(origin+"/mcp", {method:"POST",
+  headers:{Accept:"application/json, text/event-stream","Content-Type":"application/json",
+    ...(bearer ? {Authorization:"Bearer "+bearer} : {})},
+  body:JSON.stringify({jsonrpc:"2.0", id:1, method, params})});
+const makeMetadata = () => new Request(origin+"/.well-known/oauth-protected-resource/mcp");
+const definitions = [
+  ["metadata", makeMetadata],
+  ["missing-token", () => make("ping", {}, "")],
+  ["OAuth + ping", () => make("ping", {})],
+  ["MCP initialize", () => make("initialize", {protocolVersion:"2025-11-25"})],
+  ["tools/list", () => make("tools/list", {})],
+  ...fixtures.cases.map((item,i) => [`${item.name} #${i+1}`, () => make("tools/call",
+    {name:item.name, arguments:item.arguments})]),
+];
+
+async function verify(call) {
+  assert.equal((await call(makeMetadata())).status, 200);
+  assert.equal((await call(make("ping", {}, ""))).status, 401);
+  for (const patch of [{sub:"other-user"}, {client_id:"other-client"}, {exp:now-1}, {nbf:now+100},
+      {iss:"https://other.invalid/"}, {aud:origin+"/other"}, {scope:"other:read"}]) {
+    assert.equal((await call(make("ping", {}, await token(patch)))).status, 401);
+  }
+  const wrongSignature = valid.split(".");
+  wrongSignature[2] = (wrongSignature[2][0] === "A" ? "B" : "A") + wrongSignature[2].slice(1);
+  assert.equal((await call(make("ping", {}, wrongSignature.join(".")))).status, 401);
+  assert.equal((await (await call(definitions[3][1]())).json()).result.protocolVersion, "2025-11-25");
+  assert.deepEqual((await (await call(definitions[4][1]())).json()).result.tools, fixtures.tools);
+  for (const item of fixtures.cases) {
+    const response = await call(make("tools/call",{name:item.name,arguments:item.arguments}));
+    assert.equal(response.status, 200);
+    const result = (await response.json()).result;
+    assert.deepEqual(result.structuredContent, item.expected);
+    assert.deepEqual(JSON.parse(result.content[0].text), item.expected);
+  }
+}
+
+function stats(values) {
+  values.sort((a,b)=>a-b);
+  const round = n => Math.round(n * 1000)/1000;
+  return [0.5,0.95,1].map(q => round(values[Math.ceil(q*values.length)-1]));
+}
+async function benchmark(label, makeRequest, cold) {
+  const warmHandler = createHandler(fixtures);
+  if (!cold) await (await warmHandler(make("ping",{}), env)).arrayBuffer();
+  const cpu = [], wall = [];
+  let bytes, failures = 0;
+  const batchSize = 60;
+  for (let i=0; i<21; i++) {
+    const requests = Array.from({length:batchSize}, makeRequest);
+    const before = process.cpuUsage();
+    for (const req of requests) {
+      const started = performance.now();
+      const handler = cold ? createHandler(fixtures) : warmHandler;
+      const response = await handler(req, env);
+      bytes = (await response.arrayBuffer()).byteLength;
+      wall.push(performance.now()-started);
+      if (response.status !== (label === "missing-token" ? 401 : 200)) failures++;
+    }
+    const measured = process.cpuUsage(before);
+    cpu.push((measured.user + measured.system)/1000/batchSize);
+  }
+  return {label, mode:cold?"fresh handler/key cache":"warm handler", cpu:stats(cpu),
+          wall:stats(wall), bytes, failures};
+}
+const verifyHandler = createHandler(fixtures);
+await verify(req => verifyHandler(req, env));
+assert.equal((await verifyHandler(new Request("https://example.workers.dev/mcp"), env)).status, 404);
+console.log(JSON.stringify({fixtureParity:fixtures.cases.length, tools:fixtures.tools.length,
+                            negativeAuthCases:9}));
+if (process.argv.includes("--workerd")) {
+  const require = createRequire(process.env.WRANGLER_PACKAGE ??
+    new URL("../package.json", import.meta.url));
+  const wrangler = require.resolve("wrangler/package.json").replace(/package\.json$/, "bin/wrangler.js");
+  const child = spawn(process.execPath, [wrangler,"dev","--local","--config","wrangler.toml",
+    ...Object.entries(env).flatMap(([key, value]) => ["--var",key+":"+value])], {
+    cwd:fileURLToPath(new URL(".", import.meta.url)),
+    env:{...process.env, WRANGLER_SEND_METRICS:"false", CI:"true"}, stdio:["ignore","pipe","pipe"]});
+  let output = "";
+  child.stdout.on("data", b => {output += b;});
+  child.stderr.on("data", b => {output += b;});
+  try {
+    let ready = false;
+    for (let i=0; i<60 && child.exitCode === null; i++) {
+      try { ready = (await fetch(makeMetadata())).ok; } catch {}
+      if (ready) break;
+      await delay(500);
+    }
+    assert.ok(ready, output);
+    await verify(req => fetch(req));
+    console.log("Local workerd HTTP: synthetic parity and authorization passed");
+  } finally {
+    child.kill();
+    child.stdout.destroy();
+    child.stderr.destroy();
+  }
+}
+if (!process.argv.includes("--verify-only")) {
+  for (const [label, request] of definitions) {
+    console.log(JSON.stringify(await benchmark(label, request, true)));
+    console.log(JSON.stringify(await benchmark(label, request, false)));
+  }
+}
