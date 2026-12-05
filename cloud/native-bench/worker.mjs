@@ -10,16 +10,8 @@ function decode(part) {
   return Uint8Array.from(atob(part.replaceAll("-", "+").replaceAll("_", "/")), c => c.charCodeAt(0));
 }
 
-function fixtureKey(name, args) {
-  const serialize = (item) => item && typeof item === "object" && !Array.isArray(item)
-    ? Object.fromEntries(Object.keys(item).sort().map(key => [key, serialize(item[key])]))
-    : item;
-  return JSON.stringify([name, serialize(args)]);
-}
-
-export function createHandler(fixtures, clock = () => Date.now()) {
-  const cases = new Map(fixtures.cases.map(({name, arguments: args, expected}) =>
-    [fixtureKey(name, args), expected]));
+export function createHandler(fixtures, clock = () => Date.now(), compute = calculate) {
+  const schemas = new Map(fixtures.tools.map(tool=>[tool.name,tool.inputSchema]));
   let cachedKey;
   async function authorized(header, env, resource) {
     if (!header?.startsWith("Bearer ") || header.length > 8192) return false;
@@ -49,9 +41,14 @@ export function createHandler(fixtures, clock = () => Date.now()) {
 
   return async function fetch(request, env) {
     const url = new URL(request.url);
-    // This is a loopback fixture benchmark. It cannot serve a workers.dev or custom-domain route.
-    if (!["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
-        || env.FIXTURE_BENCHMARK !== "true") return new Response(null, {status: 404});
+    const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
+      && env.FIXTURE_BENCHMARK === "true";
+    const isolated = url.protocol === "https:" && env.FIXTURE_BENCHMARK === "isolated"
+      && url.origin === env.FIXTURE_ORIGIN && url.hostname.startsWith("garmin-native-isolated-");
+    if ((!loopback && !isolated) || !env.FIXTURE_PUBLIC_JWK || !env.FIXTURE_KID
+        || !env.FIXTURE_ISSUER || !env.FIXTURE_CLIENT || !env.FIXTURE_USER) {
+      return new Response(null, {status: 404});
+    }
     const resource = url.origin + "/mcp";
     const metadata = url.origin + metadataPath;
     if (url.pathname === metadataPath && request.method === "GET") {
@@ -91,10 +88,20 @@ export function createHandler(fixtures, clock = () => Date.now()) {
     if (method === "tools/list") return reply({tools:fixtures.tools});
     if (method === "ping") return reply({});
     if (method === "tools/call") {
-      const result = cases.get(fixtureKey(params?.name, params?.arguments ?? {}));
-      if (result === undefined) return reply({isError:true, content:[{type:"text", text:"No matching synthetic benchmark case."}]});
-      return reply({structuredContent:result, content:[{type:"text", text:JSON.stringify(result)}]});
+      try {
+        const args=params?.arguments ?? {}, schema=schemas.get(params?.name);
+        if(!schema||!args||typeof args!=="object"||Array.isArray(args)
+          ||Object.keys(args).some(key=>!Object.hasOwn(schema.properties,key))
+          ||schema.required.some(key=>!Object.hasOwn(args,key))) throw new Error("Invalid tool arguments.");
+        const result = await compute(params.name,args,fixtures.data);
+        const compact=request.headers.get("X-Fixture-Output")==="structured-only";
+        return reply({structuredContent:result, content:compact?[]:[{type:"text", text:JSON.stringify(result)}]});
+      } catch {
+        return reply({isError:true,content:[{type:"text",text:"Invalid tool input or unavailable synthetic data."}]});
+      }
     }
     return Response.json({jsonrpc:"2.0", id, error:{code:-32601, message:"Method not found"}}, {headers});
   };
 }
+import {calculate} from "./calculate.mjs";
+

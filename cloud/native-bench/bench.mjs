@@ -5,6 +5,7 @@ import {performance} from "node:perf_hooks";
 import {createRequire} from "node:module";
 import {spawn} from "node:child_process";
 import {setTimeout as delay} from "node:timers/promises";
+import {createInterface} from "node:readline";
 import {createHandler} from "./worker.mjs";
 
 const fixtures = JSON.parse((await readFile(new URL("./fixtures.generated.json", import.meta.url), "utf8")).replace(/^\uFEFF/, ""));
@@ -59,6 +60,16 @@ async function verify(call) {
     assert.deepEqual(result.structuredContent, item.expected);
     assert.deepEqual(JSON.parse(result.content[0].text), item.expected);
   }
+  const largest = fixtures.cases[5];
+  const request = make("tools/call",{name:largest.name,arguments:largest.arguments});
+  request.headers.set("X-Fixture-Output","structured-only");
+  const compact = await call(request);
+  const body=await compact.text();
+  const output=JSON.parse(body).result;
+  assert.deepEqual(output.structuredContent,largest.expected);
+  assert.deepEqual(output.content,[]);
+  assert.ok(Buffer.byteLength(body)<40000);
+  console.log(JSON.stringify({structuredOnlyBytes:Buffer.byteLength(body)}));
 }
 
 function stats(values) {
@@ -92,6 +103,12 @@ async function benchmark(label, makeRequest, cold) {
 const verifyHandler = createHandler(fixtures);
 await verify(req => verifyHandler(req, env));
 assert.equal((await verifyHandler(new Request("https://example.workers.dev/mcp"), env)).status, 404);
+const candidateOrigin="https://garmin-native-isolated-benchmark.account.workers.dev";
+const candidateEnv={...env,FIXTURE_ORIGIN:candidateOrigin,FIXTURE_BENCHMARK:"isolated"};
+const candidateRequest=new Request(candidateOrigin+"/mcp",make("ping",{},
+  await token({aud:candidateOrigin+"/mcp"})));
+assert.equal((await verifyHandler(candidateRequest.clone(),env)).status,404);
+assert.equal((await verifyHandler(candidateRequest,candidateEnv)).status,200);
 console.log(JSON.stringify({fixtureParity:fixtures.cases.length, tools:fixtures.tools.length,
                             negativeAuthCases:9}));
 if (process.argv.includes("--workerd")) {
@@ -119,6 +136,50 @@ if (process.argv.includes("--workerd")) {
     child.kill();
     child.stdout.destroy();
     child.stderr.destroy();
+  }
+}
+if (process.argv.includes("--compare-python")) {
+  const child=spawn(process.env.GARMIN_BENCH_PYTHON ?? "python",
+    [fileURLToPath(new URL("./fixtures.py",import.meta.url)),"--oracle"],
+    {stdio:["pipe","pipe","inherit"]});
+  const lines=createInterface({input:child.stdout})[Symbol.asyncIterator]();
+  const hostCpu = () => {const c=process.cpuUsage();return (c.user+c.system)/1000;};
+  let pythonCpu=0;
+  const invoke=async (name,args) => {
+    child.stdin.write(JSON.stringify({name,arguments:args})+"\n");
+    const line=await lines.next();
+    if(line.done) throw new Error("Python reference process exited.");
+    const response=JSON.parse(line.value);
+    pythonCpu+=response.cpuMs;
+    return response.value;
+  };
+  try {
+    const modes=[["native",createHandler(fixtures)],["python via IPC",createHandler(fixtures,undefined,invoke)]];
+    for(const [mode,handler] of modes) {
+      await (await handler(make("ping",{}),env)).arrayBuffer();
+      for(const i of [1,3,5,11,13]){
+        const item=fixtures.cases[i], cpu=[], wall=[];
+        let bytes, failures=0;
+        for(let batch=0;batch<11;batch++){
+          const requests=Array.from({length:20},()=>make("tools/call",{name:item.name,arguments:item.arguments}));
+          const before=hostCpu(); pythonCpu=0;
+          for(const request of requests){
+            const start=performance.now();
+            const response=await handler(request,env);
+            const body=await response.text();
+            bytes=Buffer.byteLength(body);
+            failures+=Number(response.status!==200||JSON.parse(body).result?.isError===true);
+            wall.push(performance.now()-start);
+          }
+          cpu.push((hostCpu()-before+pythonCpu)/requests.length);
+        }
+        console.log(JSON.stringify({mode,name:item.name,cpuBatchMs:stats(cpu),wallMs:stats(wall),bytes,failures}));
+        assert.equal(failures,0);
+      }
+    }
+  } finally {
+    child.stdin.end();
+    child.kill();
   }
 }
 if (!process.argv.includes("--verify-only")) {

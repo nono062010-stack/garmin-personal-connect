@@ -36,7 +36,8 @@ jobs:
         working-directory: cloud
       - run: |
           python native-bench/fixtures.py > native-bench/fixtures.generated.json
-          node native-bench/bench.mjs --workerd
+          python native-bench/fixtures.py --runtime > native-bench/runtime.generated.json
+          node native-bench/bench.mjs --workerd --compare-python --verify-only
           python native-bench/fixtures.py --benchmark
         working-directory: cloud
       - run: npm exec -- wrangler deploy --dry-run --config wrangler.toml

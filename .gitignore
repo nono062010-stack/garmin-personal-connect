@@ -15,4 +15,5 @@ __pycache__/
 *.pem
 *.key
 **/fixtures.generated.json
+**/runtime.generated.json
 
