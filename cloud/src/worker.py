@@ -114,8 +114,10 @@ class Default(WorkerEntrypoint):
                 query = activity_query(**arguments)
                 rows = [] if query["start"] else [demo_activity(query["startDate"])]
                 result = activity_page(rows, query, DEMO)
-            elif name == "get_health_history" and arguments.get("kind") == "sleep":
-                result = history(SyntheticSleepFixture(), **arguments)
+            elif (name == "get_health_history" and arguments.get("kind") == "sleep"
+                  and arguments.get("include_trend", False) is False):
+                result = history(SyntheticSleepFixture(), **{key: arguments[key]
+                                 for key in ("kind", "start_date", "end_date")})
                 result["source"] = DEMO
             else:
                 result = call_extra(name, arguments, None)

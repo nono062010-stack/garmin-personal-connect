@@ -2,9 +2,6 @@
 from datetime import datetime, timezone
 from math import isfinite
 
-from garmin_fit_sdk import Decoder, Stream
-
-
 def number(value):
     return type(value) in (int, float) and abs(value) <= 1e15 and isfinite(value)
 
@@ -20,6 +17,8 @@ def utc(value):
 
 def parse_fit(data):
     """Decode original FIT bytes. Location and unknown fields are omitted."""
+    from garmin_fit_sdk import Decoder, Stream
+
     if not isinstance(data, bytes) or not 14 <= len(data) <= 8 * 1024 * 1024:
         raise ValueError("Provide a binary FIT file of at most 8 MiB.")
     if not Decoder(Stream.from_byte_array(bytearray(data))).check_integrity():

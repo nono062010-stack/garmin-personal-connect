@@ -4,7 +4,10 @@ from datetime import datetime
 from math import isclose
 from typing import Iterable, Mapping, Protocol
 
-from .activity import number, utc
+if __package__:
+    from .activity import number, utc
+else:
+    from activity import number, utc
 
 UNITS = {
     "distance": {"m": 1, "km": 1000},

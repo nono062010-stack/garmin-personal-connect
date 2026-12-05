@@ -1,4 +1,6 @@
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from runpy import run_path
 from struct import pack
 import unittest
 
@@ -35,9 +37,25 @@ def observation(metric, unit, value, source="Garmin fixture", *,
 
 
 class AnalysisTests(unittest.TestCase):
+    def test_worker_and_offline_analytics_share_the_same_sources(self):
+        root = Path(__file__).resolve().parents[1]
+        for name in ("activity.py", "providers.py"):
+            expected = (root / "analysis_tools" / name).read_text(encoding="utf-8")
+            for target in ("cloud/src", "cloud/portable"):
+                self.assertEqual((root / target / name).read_text(encoding="utf-8"), expected)
+        for name in ("fit_fixture.py", "synthetic_analysis.py", "demo_tools.py"):
+            self.assertEqual((root / "cloud/src" / name).read_text(encoding="utf-8"),
+                             (root / "cloud/portable" / name).read_text(encoding="utf-8"))
+
     def test_fit_integrity_samples_laps_comparison_and_drift(self):
         data = synthetic_fit()
         fit = parse_fit(data)
+        fixture = run_path(str(Path(__file__).resolve().parents[1] / "cloud/src/fit_fixture.py"))
+        first = fit["records"][0]["timestamp"]
+        self.assertEqual(fixture["FIT_ROWS"], [
+            (int((r["timestamp"] - first).total_seconds()), r["bpm"], r["speed_m_s"])
+            for r in fit["records"]])
+        self.assertEqual(fixture["FIT_LAPS"], fit["laps"])
         self.assertEqual(len(fit["records"]), 121)
         self.assertEqual(fit["records"][0]["bpm"], 140)
         self.assertEqual(fit["records"][0]["speed_m_s"], 3)

@@ -72,3 +72,17 @@ The deployed Worker has previously rejected missing and malformed tokens. The pr
 - [Fitness AI Connector terms](https://fmp.it.com/en/fitness-ai/terms/)
 - [Cloudflare Workers Builds configuration](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/)
 - [Cloudflare version management](https://developers.cloudflare.com/workers/versions-and-deployments/)
+
+## Draft PR #2 — MCP exposure
+
+The five names are unchanged. Synthetic-only opt-ins are verified through local Streamable HTTP in CI. Production remains on its prior version.
+
+| Existing MCP tool | Synthetic extension |
+| --- | --- |
+| get_activity_details | For ID 1, include_analysis returns 121 bounded HR and speed samples projected from a synthetic original FIT fixture, calculated HR zones and drift, and lap analysis. Optionally compare_activity_id 2 compares against a separate synthetic reference. |
+| get_health_history | include_trend returns a calculated summary over up to three fixture dates for VO2 max, HRV, sleep duration/stages/score, or daily stress and Body Battery. A single observation has no change. |
+| get_training_summary | compare_to remains available. include_estimated_load adds historical fixture session-RPE estimates, separate from Garmin load. |
+| get_daily_snapshot | include_provider_comparison returns normalized fixture observations, duplicate/conflict handling, and preferred source with provenance. |
+| list_activities | Existing behavior. |
+
+CI decodes generated original FIT bytes with Garmin's SDK and checks the parsed rows against the bounded projection used by the Worker. The MCP Worker does not accept uploaded or remote FIT files. Raw FIT decoding remains offline. All analysis inputs remain synthetic. Response sizes and local HTTP timings are diagnostic only. Production Cloudflare CPU and ChatGPT tool discovery must be checked after the score-83 acceptance test and an authorized release. The expanded release candidate is the unmerged PR commit plus its passing CI build, not a Cloudflare deployment.
