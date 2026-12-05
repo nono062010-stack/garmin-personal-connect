@@ -1,6 +1,7 @@
 """Bounded, synthetic-only MCP projections. No uploads or outbound reads."""
 from dataclasses import asdict
 from datetime import date, datetime, timedelta, timezone
+from functools import lru_cache
 
 from activity import analyze_laps, compare_workouts, heart_rate_analysis
 from client import ActivityQueryError
@@ -17,6 +18,7 @@ def measurement(metric, unit, value, day, *, source="Garmin fixture", event="dem
                      source=source, synthetic=True)
 
 
+@lru_cache(maxsize=2)
 def fixture_workout(activity_id):
     if type(activity_id) is not str or activity_id not in ("1", "2"):
         raise ActivityQueryError("Synthetic analysis supports activity IDs 1 and 2.")
@@ -30,19 +32,33 @@ def fixture_workout(activity_id):
             "laps": [{"total_timer_time": 1200, "total_distance": 3300}]}
 
 
-def activity_analysis(activity_id, compare_activity_id=None):
+@lru_cache(maxsize=1)
+def fixture_summary():
+    workout = fixture_workout("1")
+    return heart_rate_analysis(workout["records"], [130, 145, 160]), analyze_laps(workout)
+
+
+def activity_analysis(activity_id, compare_activity_id=None, sample_limit=30, sample_offset=0):
     if activity_id != "1":
         raise ActivityQueryError("Detailed synthetic telemetry is available for activity ID 1.")
+    if (type(sample_limit) is not int or not 0 <= sample_limit <= 121
+            or type(sample_offset) is not int or not 0 <= sample_offset <= 121):
+        raise ActivityQueryError("Sample limit and offset must be integers from 0 to 121.")
     profile = fixture_workout(activity_id)
     rows = profile["records"]
+    selected = rows[sample_offset:sample_offset + sample_limit]
+    next_offset = sample_offset + len(selected)
+    heart_rate, laps = fixture_summary()
     result = {
         "source": DEMO,
         "activity_id": activity_id,
         "provenance": {"input_source": profile["input_source"], "synthetic": True,
                        "heart_rate_and_pace_kind": "calculated"},
-        "heart_rate_samples": [{**row, "timestamp": row["timestamp"].isoformat()} for row in rows],
-        "heart_rate_analysis": heart_rate_analysis(rows, [130, 145, 160]),
-        "lap_analysis": analyze_laps(profile),
+        "heart_rate_samples": [{**row, "timestamp": row["timestamp"].isoformat()} for row in selected],
+        "sample_page": {"offset": sample_offset, "limit": sample_limit, "total": len(rows),
+                        "next_offset": next_offset if sample_limit and next_offset < len(rows) else None},
+        "heart_rate_analysis": heart_rate,
+        "lap_analysis": laps,
     }
     if compare_activity_id is not None:
         reference = fixture_workout(compare_activity_id)

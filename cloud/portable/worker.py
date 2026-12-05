@@ -16,7 +16,7 @@ TOOLS = {**EXTRA_TOOLS, "list_activities": (
 def reply(identifier, *, result=None, error=None):
     envelope = {"jsonrpc": "2.0", "id": identifier}
     envelope["result" if error is None else "error"] = result if error is None else error
-    return Response(json.dumps(envelope, allow_nan=False),
+    return Response(json.dumps(envelope, allow_nan=False, separators=(",", ":")),
                     headers={"content-type": "application/json", "cache-control": "no-store"})
 
 
@@ -91,7 +91,7 @@ class Default(WorkerEntrypoint):
             else:
                 result = call_extra(name, arguments, None)
             return reply(identifier, result={"structuredContent": result,
-                                             "content": [{"type": "text", "text": json.dumps(result)}]})
+                                             "content": [{"type": "text", "text": json.dumps(result, allow_nan=False, separators=(",", ":"))}]})
         except ActivityQueryError as error:
             return reply(identifier, result={"isError": True,
                                              "content": [{"type": "text", "text": str(error)}]})

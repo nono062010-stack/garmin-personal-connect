@@ -1,7 +1,6 @@
 from client import ActivityQueryError, activity_query, activity_page
 from aggregation import compare_activities, summarize_activities
 from metrics import DEMO, SOURCE, activity_details, activity_history, date_value, history, snapshot
-from synthetic_analysis import activity_analysis, compare_providers, health_trends, training_load
 
 TOOL_NAME = "list_activities"
 
@@ -29,6 +28,9 @@ EXTRA_TOOLS = {
         {"activity_id": {"type": "string", "pattern": "^[1-9][0-9]{0,18}$"},
          "include_workout": {"type": "boolean", "default": False},
          "include_analysis": {"type": "boolean", "default": False},
+         "sample_limit": {"type": "integer", "minimum": 0, "maximum": 121, "default": 30,
+                          "description": "Number of synthetic telemetry samples to return. Zero gives summaries only."},
+         "sample_offset": {"type": "integer", "minimum": 0, "maximum": 121, "default": 0},
          "compare_activity_id": {"type": "string", "enum": ["1", "2"]}},
         ["activity_id"],
     ),
@@ -63,18 +65,26 @@ def call_extra(name, arguments, provider):
     if name == "get_health_history":
         inputs = {key: arguments[key] for key in ("kind", *DATES)}
         if synthetic_option(arguments, "include_trend", provider):
+            from synthetic_analysis import health_trends
+
             return health_trends(**inputs)
         return history(provider, **inputs)
     if name == "get_activity_details":
         enabled = synthetic_option(arguments, "include_analysis", provider)
+        if not enabled and {"sample_limit", "sample_offset"}.intersection(arguments):
+            raise ActivityQueryError("Enable analysis before requesting a sample page.")
         if "compare_activity_id" in arguments and (
                 not enabled or arguments["compare_activity_id"] not in ("1", "2")):
             raise ActivityQueryError("To compare, enable analysis and choose synthetic ID 1 or 2.")
         result = activity_details(provider, arguments["activity_id"],
                                   arguments.get("include_workout", False))
         if enabled:
+            from synthetic_analysis import activity_analysis
+
             result["analysis"] = activity_analysis(arguments["activity_id"],
-                                                   arguments.get("compare_activity_id"))
+                                                   arguments.get("compare_activity_id"),
+                                                   arguments.get("sample_limit", 30),
+                                                   arguments.get("sample_offset", 0))
         return result
     if name == "get_daily_snapshot":
         enabled = synthetic_option(arguments, "include_provider_comparison", provider)
@@ -82,6 +92,8 @@ def call_extra(name, arguments, provider):
         result = snapshot(provider, detail=arguments.get("detail", "compact"),
                           calendar_date=calendar_date)
         if enabled:
+            from synthetic_analysis import compare_providers
+
             result["provider_comparison"] = compare_providers(calendar_date)
         return result
     grouping = arguments["grouping"]
@@ -90,6 +102,8 @@ def call_extra(name, arguments, provider):
     start, end = arguments["start_date"], arguments["end_date"]
     source = SOURCE if provider is not None else DEMO
     estimate = synthetic_option(arguments, "include_estimated_load", provider)
+    if estimate:
+        from synthetic_analysis import training_load
     if "compare_to" not in arguments:
         result = {"source": source, **summarize_activities(activity_history(provider, start, end), grouping)}
         if estimate:

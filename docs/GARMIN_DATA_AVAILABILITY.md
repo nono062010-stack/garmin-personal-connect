@@ -86,3 +86,12 @@ The five names are unchanged. Synthetic-only opt-ins are verified through local 
 | list_activities | Existing behavior. |
 
 CI decodes generated original FIT bytes with Garmin's SDK and checks the parsed rows against the bounded projection used by the Worker. The MCP Worker does not accept uploaded or remote FIT files. Raw FIT decoding remains offline. All analysis inputs remain synthetic. Response sizes and local HTTP timings are diagnostic only. Production Cloudflare CPU and ChatGPT tool discovery must be checked after the score-83 acceptance test and an authorized release. The expanded release candidate is the unmerged PR commit plus its passing CI build, not a Cloudflare deployment.
+
+## Performance review
+
+The deployed baseline was traced without capturing payloads or credentials. Cloudflare reports per-invocation CPU time and wall time separately. Within one targeted trace, metadata returned 200 at 8 ms CPU, a missing-token request returned 401 at 344 ms CPU, ChatGPT's 2026-07-28 probe returned 400 at 194 ms CPU, the legacy setup requests used 9 and 8 ms CPU, and the 90-record history call returned 200 at 41 ms CPU and 71 ms wall time. An anonymous request cannot have spent time in RSA validation or activity aggregation. The trace has no isolate warm/cold marker or component spans, so it cannot assign precise cold-start, OAuth, or serialization costs. The observed protocol fallback is real. Supporting the newer stateless protocol requires a separate implementation and tests, not just accepting its version header.
+
+The optimized Python draft imports analytical modules only on demand, caches only the fixed synthetic workout summary, and uses compact JSON encoding. Synthetic HR/speed telemetry now defaults to 30 samples, with sample_limit 0 for summaries and up to 121 for full details; sample_offset advances the page. Drift, zones and lap calculations use the whole fixture regardless of page. The deployment candidate must still be measured on Workers Free before promotion. Evaluate a narrow native JS transport/OAuth and fixture-serving prototype if startup overhead persists. Keep FIT decoding offline and do not commit to a full runtime rewrite before attribution.
+
+- [Cloudflare Workers limits](https://developers.cloudflare.com/workers/platform/limits/)
+- [MCP 2026-07-28 transport changes](https://blog.modelcontextprotocol.io/posts/2026-07-28-release-candidate/)

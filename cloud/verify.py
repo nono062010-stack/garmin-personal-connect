@@ -33,7 +33,8 @@ async def verify_analysis(session):
         return data
 
     data = await call("get_activity_details", {
-        "activity_id": "1", "include_analysis": True, "compare_activity_id": "2"})
+        "activity_id": "1", "include_analysis": True, "compare_activity_id": "2",
+        "sample_limit": 121})
     analysis = data["analysis"]
     assert analysis["provenance"]["input_source"] == "Synthetic FIT projection"
     assert len(analysis["heart_rate_samples"]) == 121
@@ -41,6 +42,18 @@ async def verify_analysis(session):
     assert abs(analysis["heart_rate_analysis"]["heart_rate_drift_pct"] - 100 * (1 - 140 / 154)) < 1e-6
     assert abs(analysis["lap_analysis"]["laps"][0]["pace_seconds_per_km"] - 1000 / 3) < 1e-6
     assert analysis["comparison"]["lap_totals"]["total_distance"]["first_minus_second"] == 300
+    first = (await call("get_activity_details", {
+        "activity_id": "1", "include_analysis": True}))["analysis"]
+    assert len(first["heart_rate_samples"]) == 30
+    assert first["sample_page"]["next_offset"] == 30
+    last = (await call("get_activity_details", {
+        "activity_id": "1", "include_analysis": True, "sample_offset": 120}))["analysis"]
+    assert last["heart_rate_samples"] == analysis["heart_rate_samples"][-1:]
+    assert last["sample_page"]["next_offset"] is None
+    compact = (await call("get_activity_details", {
+        "activity_id": "1", "include_analysis": True, "sample_limit": 0}))["analysis"]
+    assert compact["heart_rate_samples"] == []
+    assert compact["heart_rate_analysis"] == analysis["heart_rate_analysis"]
     for kind, expected in {
         "vo2max": {"vo2max"}, "hrv": {"hrv"},
         "daily": {"stress", "body_battery"},
