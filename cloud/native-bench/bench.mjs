@@ -60,6 +60,49 @@ async function verify(call) {
     assert.deepEqual(result.structuredContent, item.expected);
     assert.deepEqual(JSON.parse(result.content[0].text), item.expected);
   }
+  const read = async (name, args) => {
+    const response = await call(make("tools/call", {name, arguments:args}));
+    assert.equal(response.status, 200);
+    return (await response.json()).result.structuredContent;
+  };
+  const date = "2026-11-03";
+  const bounds = {start_date:date,end_date:date};
+  const snapshot = await read("get_daily_snapshot",{calendar_date:date,include_provider_comparison:true});
+  const listing = await read("list_activities",bounds);
+  const details = await read("get_activity_details",{activity_id:"1",include_analysis:true,sample_limit:0});
+  const summary = await read("get_training_summary",{...bounds,grouping:"week",include_estimated_load:true});
+  const lap = details.analysis.lap_analysis.laps[0].recorded;
+  assert.equal(lap.total_distance,3600);
+  assert.equal(lap.total_timer_time,1200);
+  for (const activity of [listing.activities[0],details.summary,snapshot.latest_activity_in_7_day_window]) {
+    assert.equal(activity.distance,lap.total_distance);
+    assert.equal(activity.duration,lap.total_timer_time);
+  }
+  assert.equal(snapshot.provider_comparison[0].preferred.value,lap.total_distance);
+  assert.equal(summary.periods[0].distance_metres,lap.total_distance);
+  assert.equal(summary.periods[0].duration_seconds,lap.total_timer_time);
+  assert.equal(summary.estimated_session_load.days[0].load_au,(lap.total_timer_time/60)*4);
+  const absent = await read("list_activities",{start_date:"2026-11-04",end_date:"2026-11-04"});
+  assert.deepEqual(absent.activities,[]);
+  for (const [kind, metric, field] of [["sleep","sleep_score","sleepScore"],["hrv","hrv","lastNightAvg"]]) {
+    const args = {kind,start_date:"2026-11-01",end_date:date};
+    const history = await read("get_health_history",args);
+    const {trends} = await read("get_health_history",{...args,include_trend:true});
+    assert.equal(history.records.length,3);
+    assert.equal(history.records.at(-1).date,date);
+    assert.deepEqual(history.records.at(-1),snapshot.metrics[kind][0]);
+    assert.equal(trends[metric].first.value,history.records[0][field]);
+    assert.equal(trends[metric].last.value,history.records.at(-1)[field]);
+    if (kind==="sleep") {
+      for (const row of history.records) {
+        assert.equal(row.sleepTimeSeconds,row.deepSleepSeconds+row.lightSleepSeconds+row.remSleepSeconds);
+      }
+    } else {
+      const week = await read("get_health_history",{kind,start_date:"2026-10-28",end_date:date});
+      assert.equal(week.records.at(-1).weeklyAvg,week.records.reduce((sum,row)=>sum+row.lastNightAvg,0)/7);
+      assert.equal(trends[metric].last.unit,"ms");
+    }
+  }
   const largest = fixtures.cases[5];
   const request = make("tools/call",{name:largest.name,arguments:largest.arguments});
   request.headers.set("X-Fixture-Output","structured-only");
