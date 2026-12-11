@@ -35,3 +35,22 @@ The older native fixture used an unrelated generic activity summary alongside th
 Native staging and the existing score-83 candidate are separate releases. For a phone-only native rollout, first confirm that the approved commit passed CI and record the active production version from Cloudflare. Complete the score-83 drill independently using the existing phone checklist. After explicit owner approval, validate the production candidate's version and OAuth bindings in Cloudflare before promoting it. Run the five-tool synthetic smoke test in ChatGPT, including a compact HRV request and same-day history/snapshot comparison. If any check fails, use Cloudflare Deployments to roll back to the recorded active version and recheck one synthetic tool. Keep approval in the dashboard and keep deployment credentials out of the general development environment.
 
 See [the synthetic coaching workflow](../../docs/SYNTHETIC_COACHING.md).
+
+## Production synthetic candidate
+
+The production entry point uses the current `garmin-synthetic-oauth` Worker and its existing `MCP_RESOURCE`, `AUTH0_ISSUER`, `OAUTH_CLIENT_ID`, and `OWNER_SUB_SHA256` bindings. The existing MCP resource must be the exact HTTPS Worker URL ending in `/mcp`. The production bundle only serves generated synthetic data and does not enable the benchmark authentication modes.
+
+From `cloud`, with the dependencies already installed:
+
+    python native-bench/fixtures.py --runtime > native-bench/runtime.generated.json
+    WRANGLER_SEND_METRICS=false npm exec -- wrangler deploy --dry-run --config native-bench/wrangler.production.toml --outdir native-build
+
+Use the resulting `production.js` module for the existing Worker. Before saving or uploading a version, record the live version and confirm it serves 100% of traffic. Keep all four OAuth bindings, the existing route, Auth0 registrations, and the free plan. Where the dashboard offers a separate version save, review the candidate and bindings before promoting it to 100%. If the dashboard lacks a usable upload or editor, use the account's approved upload channel with the production Wrangler config. Keep credentials out of the source tree and the general development environment.
+
+After promotion, refresh the private ChatGPT connector's tool discovery if it still presents the previous schemas. In one authenticated synthetic smoke test, check:
+
+- Activity 1 distance agrees across the list, detail, and daily snapshot. Request activity analysis with reference 2 and no sample rows to verify laps, heart-rate zones, drift, and comparison.
+- Sleep history for November 3, 2026 agrees with the snapshot score and stage durations. Check nightly HRV separately from its rolling mean by comparing the snapshot against HRV history for the same date. Request a historical trend and use the structured-only response for the compact HRV check.
+- The weekly summary compares the equal-length November 3 and October 27 windows and reports an estimated session load. Ask for provider comparison in the snapshot and verify source attribution and conflict handling.
+
+Check Cloudflare invocation CPU for the authenticated calls against the Free plan's CPU limit. Include the first request after promotion and note whether isolate state was observable. If authentication, results, or CPU checks fail, roll back to the recorded version from Deployments, confirm 100% traffic, and repeat one authenticated synthetic read.

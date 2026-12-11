@@ -188,6 +188,36 @@ const structured=(await compact.json()).result;
 assert.deepEqual(structured.content,[]);
 assert.deepEqual(structured.structuredContent,history.expected);
 assert.equal(jwksReads,1);
+const productionOrigin = "https://garmin-synthetic-oauth.account.workers.dev";
+const productionResource = productionOrigin + "/mcp";
+const productionEnv = {MCP_RESOURCE:productionResource, AUTH0_ISSUER:stagingIssuer,
+  OAUTH_CLIENT_ID:"production-client", OWNER_SUB_SHA256:stagingEnv.OWNER_SUB_SHA256};
+const productionHandler = createHandler(fixtures, undefined, undefined,
+  async () => Response.json({keys:[{...JSON.parse(env.FIXTURE_PUBLIC_JWK), kid:env.FIXTURE_KID}]}), true);
+const metadata = await productionHandler(new Request(productionOrigin + "/.well-known/oauth-protected-resource/mcp"), productionEnv);
+assert.equal(metadata.status, 200);
+assert.deepEqual(await metadata.json(), {resource:productionResource,
+  authorization_servers:[stagingIssuer], scopes_supported:["garmin:read"], bearer_methods_supported:["header"]});
+const productionCall = async (method, params, claims = {}, config = productionEnv) => {
+  const bearer = await token({iss:stagingIssuer, aud:productionResource,
+    client_id:productionEnv.OAUTH_CLIENT_ID, ...claims});
+  return productionHandler(new Request(productionResource, make(method, params, bearer)), config);
+};
+assert.equal((await productionHandler(make("ping"), env)).status, 404);
+assert.equal((await productionCall("ping", {}, {}, {...productionEnv, MCP_RESOURCE:stagingOrigin+"/mcp"})).status, 404);
+assert.equal((await productionCall("ping", {}, {aud:stagingOrigin+"/mcp"})).status, 401);
+assert.equal((await productionCall("ping", {}, {sub:"other-user"})).status, 401);
+assert.equal((await productionCall("ping", {}, {client_id:stagingEnv.OAUTH_CLIENT_ID})).status, 401);
+assert.equal((await productionHandler(new Request(productionResource, make("ping", {}, "")), productionEnv)).status, 401);
+assert.equal((await (await productionCall("tools/list", {})).json()).result.tools.length, 5);
+for (const testCase of fixtures.cases) {
+  const response = await productionCall("tools/call", {name:testCase.name, arguments:testCase.arguments});
+  assert.equal(response.status, 200);
+  const {result} = await response.json();
+  assert.deepEqual(result.structuredContent, testCase.expected, testCase.name);
+  assert.deepEqual(JSON.parse(result.content[0].text), testCase.expected, testCase.name);
+}
+console.log("Production binding and synthetic tool parity assertions passed");
 console.log("Auth0-shaped staging: signature, subject/client pins, metadata and structured-only assertions passed");
 console.log(JSON.stringify({fixtureParity:fixtures.cases.length, tools:fixtures.tools.length,
                             negativeAuthCases:9}));

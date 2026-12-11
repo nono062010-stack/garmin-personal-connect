@@ -19,16 +19,16 @@ function decode(part) {
   return Uint8Array.from(atob(part.replaceAll("-", "+").replaceAll("_", "/")), c => c.charCodeAt(0));
 }
 
-export function createHandler(fixtures, clock = () => Date.now(), compute = calculate, requestJwks = fetch) {
-  const stagingTools = fixtures.tools.map(tool => tool.name === "get_health_history" ? {...tool,
+export function createHandler(fixtures, clock = () => Date.now(), compute = calculate, requestJwks = fetch, productionOnly = false) {
+  const auth0Tools = fixtures.tools.map(tool => tool.name === "get_health_history" ? {...tool,
     inputSchema:{...tool.inputSchema,properties:{...tool.inputSchema.properties,
       response_format:{type:"string",enum:["compatible","structured_only"],
-        description:"Use structured_only only to test ChatGPT staging compatibility."}}}} : tool);
+        description:"Return structured content without the duplicate text. Compatible is the default."}}}} : tool);
   const schemaByTool = tools => new Map(tools.map(tool=>[tool.name,tool.inputSchema]));
-  const schemas=schemaByTool(fixtures.tools), stagingSchemas=schemaByTool(stagingTools);
+  const schemas=schemaByTool(fixtures.tools), auth0Schemas=schemaByTool(auth0Tools);
   let cachedKey;
   let signingCache;
-  async function stagingKey(issuer, kid, now) {
+  async function auth0Key(issuer, kid, now) {
     if (!signingCache || signingCache.issuer !== issuer || signingCache.expires <= now) {
       const response = await requestJwks(issuer+".well-known/jwks.json",{redirect:"error"});
       if (!response.ok) return null;
@@ -43,7 +43,7 @@ export function createHandler(fixtures, clock = () => Date.now(), compute = calc
     const entry=signingCache.keys.get(kid);
     return entry ? (entry.imported ??= importKey(entry.jwk)) : null;
   }
-  async function authorized(header, env, resource, staging) {
+  async function authorized(header, env, resource, auth0) {
     if (!header?.startsWith("Bearer ") || header.length > 8192) return false;
     try {
       const parts = header.slice(7).split(".");
@@ -54,8 +54,8 @@ export function createHandler(fixtures, clock = () => Date.now(), compute = calc
       const now = clock() / 1000;
       if (jwt.alg !== "RS256" || !["at+jwt", "application/at+jwt"].includes(jwt.typ)
           || typeof jwt.kid !== "string" || !jwt.kid.length || jwt.kid.length>128
-          || claims.iss !== (staging?env.AUTH0_ISSUER:env.FIXTURE_ISSUER)
-          || claims.client_id !== (staging?env.OAUTH_CLIENT_ID:env.FIXTURE_CLIENT)
+          || claims.iss !== (auth0?env.AUTH0_ISSUER:env.FIXTURE_ISSUER)
+          || claims.client_id !== (auth0?env.OAUTH_CLIENT_ID:env.FIXTURE_CLIENT)
           || typeof claims.sub !== "string"
           || !(claims.aud === resource || Array.isArray(claims.aud)
             && claims.aud.length === 1 && claims.aud[0] === resource)
@@ -63,11 +63,11 @@ export function createHandler(fixtures, clock = () => Date.now(), compute = calc
           || !Number.isSafeInteger(claims.nbf ?? 0) || (claims.nbf ?? 0) > now
           || typeof claims.scope !== "string" || !claims.scope.split(/\s+/).includes(scope)) return false;
       let key;
-      if (staging) {
+      if (auth0) {
         const digest = new Uint8Array(await crypto.subtle.digest("SHA-256",encoder.encode(claims.sub)));
         const hex=Array.from(digest,b=>b.toString(16).padStart(2,"0")).join("");
         if(hex!==env.OWNER_SUB_SHA256)return false;
-        key=await stagingKey(env.AUTH0_ISSUER,jwt.kid,now);
+        key=await auth0Key(env.AUTH0_ISSUER,jwt.kid,now);
       } else {
         if(jwt.kid!==env.FIXTURE_KID||claims.sub!==env.FIXTURE_USER)return false;
         key=await (cachedKey ??= importKey(JSON.parse(env.FIXTURE_PUBLIC_JWK)));
@@ -85,24 +85,30 @@ export function createHandler(fixtures, clock = () => Date.now(), compute = calc
       && env.FIXTURE_BENCHMARK === "true";
     const isolated = url.protocol === "https:" && env.FIXTURE_BENCHMARK === "isolated"
       && url.origin === env.FIXTURE_ORIGIN && url.hostname.startsWith("garmin-native-isolated-");
-    const staging=env.AUTH0_STAGING==="true" && url.protocol==="https:" &&
+    const staging=!productionOnly && env.AUTH0_STAGING==="true" && url.protocol==="https:" &&
       /^garmin-native-isolated-chatgpt\.[a-z0-9-]+\.workers\.dev$/.test(url.hostname) &&
       url.origin===env.STAGING_ORIGIN && auth0Issuer(env.AUTH0_ISSUER) &&
       /^[0-9a-f]{64}$/.test(env.OWNER_SUB_SHA256??"") && !!env.OAUTH_CLIENT_ID;
-    if (!staging && ((!loopback && !isolated) || !env.FIXTURE_PUBLIC_JWK || !env.FIXTURE_KID
-        || !env.FIXTURE_ISSUER || !env.FIXTURE_CLIENT || !env.FIXTURE_USER)) {
+    const resource = url.origin + "/mcp";
+    const production = productionOnly && url.protocol === "https:" &&
+      /^garmin-synthetic-oauth\.[a-z0-9-]+\.workers\.dev$/.test(url.hostname) &&
+      env.MCP_RESOURCE === resource && auth0Issuer(env.AUTH0_ISSUER) &&
+      /^[0-9a-f]{64}$/.test(env.OWNER_SUB_SHA256 ?? "") &&
+      typeof env.OAUTH_CLIENT_ID === "string" && env.OAUTH_CLIENT_ID.length > 0;
+    const auth0 = staging || production;
+    if ((productionOnly && !production) || (!auth0 && ((!loopback && !isolated) || !env.FIXTURE_PUBLIC_JWK || !env.FIXTURE_KID
+        || !env.FIXTURE_ISSUER || !env.FIXTURE_CLIENT || !env.FIXTURE_USER))) {
       return new Response(null, {status: 404});
     }
-    const resource = url.origin + "/mcp";
     const metadata = url.origin + metadataPath;
     if (url.pathname === metadataPath && request.method === "GET") {
-      return Response.json({resource, authorization_servers: [staging?env.AUTH0_ISSUER:env.FIXTURE_ISSUER],
+      return Response.json({resource, authorization_servers: [auth0?env.AUTH0_ISSUER:env.FIXTURE_ISSUER],
         scopes_supported: [scope], bearer_methods_supported: ["header"]}, {headers});
     }
     if (url.pathname !== "/mcp") return new Response(null, {status: 404});
     const origin = request.headers.get("Origin");
     if (origin && origin !== url.origin) return new Response(null, {status: 403});
-    if (!await authorized(request.headers.get("Authorization"), env, resource, staging)) {
+    if (!await authorized(request.headers.get("Authorization"), env, resource, auth0)) {
       return new Response(null, {status: 401, headers: {...headers,
         "www-authenticate": `Bearer resource_metadata="${metadata}", scope="${scope}"`}});
     }
@@ -127,13 +133,13 @@ export function createHandler(fixtures, clock = () => Date.now(), compute = calc
     if (method === "initialize") {
       const requested = params?.protocolVersion;
       return reply({protocolVersion: versions.includes(requested) ? requested : versions.at(-1),
-        serverInfo:{name:"Garmin V3 native fixture benchmark", version:"0.0.1"}, capabilities:{tools:{}}});
+        serverInfo:{name:productionOnly?"Garmin Hosted Demo":"Garmin V3 native fixture benchmark", version:"0.0.1"}, capabilities:{tools:{}}});
     }
-    if (method === "tools/list") return reply({tools:staging?stagingTools:fixtures.tools});
+    if (method === "tools/list") return reply({tools:auth0?auth0Tools:fixtures.tools});
     if (method === "ping") return reply({});
     if (method === "tools/call") {
       try {
-        const args=params?.arguments ?? {}, schema=(staging?stagingSchemas:schemas).get(params?.name);
+        const args=params?.arguments ?? {}, schema=(auth0?auth0Schemas:schemas).get(params?.name);
         if(!schema||!args||typeof args!=="object"||Array.isArray(args)
           ||Object.keys(args).some(key=>!Object.hasOwn(schema.properties,key))
           ||schema.required.some(key=>!Object.hasOwn(args,key))) throw new Error("Invalid tool arguments.");
@@ -141,7 +147,7 @@ export function createHandler(fixtures, clock = () => Date.now(), compute = calc
         if (Object.hasOwn(args,"response_format") && !["compatible","structured_only"].includes(response_format))
           throw new Error("Invalid response format.");
         const result = await compute(params.name,calcArgs,fixtures.data);
-        const compact=staging?response_format==="structured_only":request.headers.get("X-Fixture-Output")==="structured-only";
+        const compact=auth0?response_format==="structured_only":request.headers.get("X-Fixture-Output")==="structured-only";
         return reply({structuredContent:result, content:compact?[]:[{type:"text", text:JSON.stringify(result)}]});
       } catch {
         return reply({isError:true,content:[{type:"text",text:"Invalid tool input or unavailable synthetic data."}]});
