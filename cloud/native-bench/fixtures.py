@@ -10,8 +10,8 @@ from client import activity_page, activity_query
 from demo_tools import EXTRA_TOOLS, call_extra
 from metrics import DEMO, UNITS
 from aggregation import compare_activities, summarize_activities
-from synthetic_analysis import compare_providers, fixture_workout, measurement
-from providers import historical_load, historical_trend
+from synthetic_analysis import FixtureProvider, fixture_workout, measurement
+from providers import historical_load, historical_trend, reconcile
 from fit_fixture import FIT_ROWS, FIT_LAPS
 from datetime import date, datetime, timedelta, timezone
 from math import ceil
@@ -138,6 +138,25 @@ def health_history(args):
     return {**base, "sampling": "Up to three synthetic dates", "trends": trends}
 
 
+def provider_comparison(day):
+    stamp = instant(day)
+    garmin_distance = measurement("distance", "m", activities[0]["distance"], stamp)
+    garmin_sleep = measurement("sleep_score", "points", health("sleep", day)["sleepScore"], stamp)
+    partner_distance = measurement("distance", "m", 3595, stamp,
+                                   source="Fitness AI fixture", method="estimated")
+    partner_sleep = measurement("sleep_score", "points", 82, stamp, source="Fitness AI fixture")
+    groups = reconcile([FixtureProvider([garmin_distance, garmin_distance, garmin_sleep]),
+                        FixtureProvider([partner_distance, partner_sleep])])
+
+    def project(row):
+        return {**asdict(row), "time": row.time.isoformat()}
+
+    # Garmin remains the primary source for Garmin snapshot fields.
+    return [{**group, "preferred": project(next(row for row in group["observations"]
+                                                  if row.source == "Garmin fixture")),
+             "observations": [project(row) for row in group["observations"]]} for group in groups]
+
+
 def result(name, args):
     if name == "list_activities":
         query = activity_query(**args)
@@ -157,7 +176,8 @@ def result(name, args):
         recent = selected((day - timedelta(days=6)).isoformat(), day.isoformat())
         output["latest_activity_in_7_day_window"] = recent[0] if recent else None
         if args.get("include_provider_comparison"):
-            output["provider_comparison"] = compare_providers(day.isoformat()) if day.isoformat() == activities[0]["startTimeLocal"][:10] else []
+            same_day = day.isoformat() == activities[0]["startTimeLocal"][:10]
+            output["provider_comparison"] = provider_comparison(day) if same_day else []
         return output
     start, end = (args[key] for key in ("start_date", "end_date"))
     rows = selected(start, end)

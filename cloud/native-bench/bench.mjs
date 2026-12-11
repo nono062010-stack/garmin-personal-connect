@@ -79,6 +79,11 @@ async function verify(call) {
     assert.equal(activity.duration,lap.total_timer_time);
   }
   assert.equal(snapshot.provider_comparison[0].preferred.value,lap.total_distance);
+  const providerSleep = snapshot.provider_comparison.find(group=>group.preferred.metric==="sleep_score");
+  assert.equal(providerSleep.preferred.value,snapshot.metrics.sleep[0].sleepScore);
+  assert.equal(providerSleep.preferred.source,"Garmin fixture");
+  assert.equal(providerSleep.conflict,true);
+  assert.deepEqual(new Set(providerSleep.observations.map(row=>row.value)),new Set([82,84]));
   assert.equal(summary.periods[0].distance_metres,lap.total_distance);
   assert.equal(summary.periods[0].duration_seconds,lap.total_timer_time);
   assert.equal(summary.estimated_session_load.days[0].load_au,(lap.total_timer_time/60)*4);

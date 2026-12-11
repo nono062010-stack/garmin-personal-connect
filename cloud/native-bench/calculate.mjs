@@ -194,10 +194,11 @@ export function calculate(name,a,data) {
     if(flag(a,"include_provider_comparison")){
       const first=sample("distance","m",data.activities[0].distance,instant);
       const second=sample("distance","m",3595,instant,{source:"Fitness AI fixture",method:"estimated"});
-      const sleep=sample("sleep_score","points",82,instant,{source:"Fitness AI fixture"});
+      const sleep=sample("sleep_score","points",out.metrics.sleep[0].sleepScore,instant);
+      const partnerSleep=sample("sleep_score","points",82,instant,{source:"Fitness AI fixture"});
       out.provider_comparison=a.calendar_date===activityDay(data.activities[0])?
         [{preferred:first,observations:[first,second],conflict:first.value!==second.value},
-          {preferred:sleep,observations:[sleep],conflict:false}]:[];
+          {preferred:sleep,observations:[partnerSleep,sleep],conflict:partnerSleep.value!==sleep.value}]:[];
     }
     return out;
   }
