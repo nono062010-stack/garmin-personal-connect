@@ -189,6 +189,26 @@ assert.deepEqual(structured.content,[]);
 assert.deepEqual(structured.structuredContent,history.expected);
 assert.equal(jwksReads,1);
 console.log("Auth0-shaped staging: signature, subject/client pins, metadata and structured-only assertions passed");
+const productionOrigin="https://garmin-synthetic-oauth.account.workers.dev";
+const productionResource=productionOrigin+"/mcp";
+const productionEnv={MCP_RESOURCE:productionResource,AUTH0_ISSUER:stagingIssuer,
+  OAUTH_CLIENT_ID:"production-client",OWNER_SUB_SHA256:Buffer.from(digest).toString("hex")};
+const productionToken=await token({iss:stagingIssuer,aud:productionResource,
+  client_id:productionEnv.OAUTH_CLIENT_ID});
+const bound=(method,params,bearer=productionToken)=>stagingHandler(
+  new Request(productionResource,make(method,params,bearer)),productionEnv);
+const discovery=await stagingHandler(new Request(productionOrigin+"/.well-known/oauth-protected-resource/mcp"),productionEnv);
+assert.deepEqual(await discovery.json(),{resource:productionResource,authorization_servers:[stagingIssuer],
+  scopes_supported:["garmin:read"],bearer_methods_supported:["header"]});
+const anonymous=await bound("ping",{},"");
+assert.equal(anonymous.status,401);
+assert.match(anonymous.headers.get("WWW-Authenticate"),/scope="garmin:read"/);
+assert.equal((await bound("ping",{},await stagingToken({}))).status,401);
+assert.equal((await stagingHandler(new Request(productionResource,make("ping",{},productionToken)),
+  {...productionEnv,MCP_RESOURCE:stagingOrigin+"/mcp"})).status,404);
+assert.deepEqual((await (await bound("tools/list",{})).json()).result.tools,discovered);
+assert.equal((await bound("ping",{})).status,200);
+console.log("Existing-production binding shape: issuer, audience, private metadata and tool discovery passed");
 console.log(JSON.stringify({fixtureParity:fixtures.cases.length, tools:fixtures.tools.length,
                             negativeAuthCases:9}));
 if (process.argv.includes("--workerd")) {

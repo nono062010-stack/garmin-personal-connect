@@ -6,9 +6,9 @@ from random import Random
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-from client import activity_page, activity_query
+from client import METRICS, activity_page, activity_query
 from demo_tools import EXTRA_TOOLS, call_extra
-from metrics import DEMO, UNITS
+from metrics import ACTIVITY, DAILY_GROUPS, DEMO, SLEEP, UNITS
 from aggregation import compare_activities, summarize_activities
 from synthetic_analysis import FixtureProvider, fixture_workout, measurement
 from providers import historical_load, historical_trend, reconcile
@@ -245,7 +245,9 @@ elif __name__ == "__main__":
              for name, (description, properties, required) in definitions.items()]
     output = {"tools": tools, "data": {"units": UNITS, "fitRows": FIT_ROWS, "fitLaps": FIT_LAPS,
               "activities": activities, "healthOrigin": health_origin.isoformat(),
-              "healthCycleDays": health_cycle_days, "sessionRpe": session_rpe, "trendFields": trend_fields}}
+              "healthCycleDays": health_cycle_days, "sessionRpe": session_rpe, "trendFields": trend_fields,
+              "liveFields": {"list": METRICS, "activity": ACTIVITY.split(), "sleep": SLEEP.split(),
+                             "daily": {key: fields.split() for key, fields in DAILY_GROUPS.items()}}}}
     if sys.argv[1:] != ["--runtime"]:
         output["cases"] = [{"name": name, "arguments": args, "expected": result(name, args)}
                            for name, args in cases]

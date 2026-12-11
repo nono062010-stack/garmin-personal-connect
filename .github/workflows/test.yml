@@ -37,6 +37,7 @@ jobs:
       - run: |
           python native-bench/fixtures.py > native-bench/fixtures.generated.json
           python native-bench/fixtures.py --runtime > native-bench/runtime.generated.json
+          node --test native-bench/live-provider.test.mjs
           node --check native-bench/run-hosted.mjs
           node native-bench/bench.mjs --workerd --compare-python --verify-only
           python native-bench/fixtures.py --benchmark

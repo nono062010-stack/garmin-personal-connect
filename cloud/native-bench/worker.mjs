@@ -1,3 +1,6 @@
+import {calculate} from "./calculate.mjs";
+import {createLiveProvider, GarminProviderError} from "./live-provider.mjs";
+
 const scope = "garmin:read";
 const versions = ["2025-03-26", "2025-06-18", "2025-11-25"];
 const metadataPath = "/.well-known/oauth-protected-resource/mcp";
@@ -19,13 +22,21 @@ function decode(part) {
   return Uint8Array.from(atob(part.replaceAll("-", "+").replaceAll("_", "/")), c => c.charCodeAt(0));
 }
 
-export function createHandler(fixtures, clock = () => Date.now(), compute = calculate, requestJwks = fetch) {
+export function createHandler(fixtures, clock = () => Date.now(), compute = calculate, requestJwks = fetch,
+                              liveCompute = createLiveProvider()) {
   const stagingTools = fixtures.tools.map(tool => tool.name === "get_health_history" ? {...tool,
     inputSchema:{...tool.inputSchema,properties:{...tool.inputSchema.properties,
       response_format:{type:"string",enum:["compatible","structured_only"],
-        description:"Use structured_only only to test ChatGPT staging compatibility."}}}} : tool);
+        description:"Use structured_only to omit the duplicate text representation."}}}} : tool);
   const schemaByTool = tools => new Map(tools.map(tool=>[tool.name,tool.inputSchema]));
   const schemas=schemaByTool(fixtures.tools), stagingSchemas=schemaByTool(stagingTools);
+  const liveTools=stagingTools.map(tool=>{
+    if (tool.name!=="get_activity_details") return tool;
+    const properties={...tool.inputSchema.properties,compare_activity_id:{type:"string",pattern:"^[1-9][0-9]{0,18}$"}};
+    return {...tool,description:"Read location-free detail for a recorded activity.",
+      inputSchema:{...tool.inputSchema,properties}};
+  });
+  const liveSchemas=schemaByTool(liveTools);
   let cachedKey;
   let signingCache;
   async function stagingKey(issuer, kid, now) {
@@ -43,7 +54,7 @@ export function createHandler(fixtures, clock = () => Date.now(), compute = calc
     const entry=signingCache.keys.get(kid);
     return entry ? (entry.imported ??= importKey(entry.jwk)) : null;
   }
-  async function authorized(header, env, resource, staging) {
+  async function authorized(header, env, resource, oauth) {
     if (!header?.startsWith("Bearer ") || header.length > 8192) return false;
     try {
       const parts = header.slice(7).split(".");
@@ -54,8 +65,8 @@ export function createHandler(fixtures, clock = () => Date.now(), compute = calc
       const now = clock() / 1000;
       if (jwt.alg !== "RS256" || !["at+jwt", "application/at+jwt"].includes(jwt.typ)
           || typeof jwt.kid !== "string" || !jwt.kid.length || jwt.kid.length>128
-          || claims.iss !== (staging?env.AUTH0_ISSUER:env.FIXTURE_ISSUER)
-          || claims.client_id !== (staging?env.OAUTH_CLIENT_ID:env.FIXTURE_CLIENT)
+          || claims.iss !== (oauth?env.AUTH0_ISSUER:env.FIXTURE_ISSUER)
+          || claims.client_id !== (oauth?env.OAUTH_CLIENT_ID:env.FIXTURE_CLIENT)
           || typeof claims.sub !== "string"
           || !(claims.aud === resource || Array.isArray(claims.aud)
             && claims.aud.length === 1 && claims.aud[0] === resource)
@@ -63,7 +74,7 @@ export function createHandler(fixtures, clock = () => Date.now(), compute = calc
           || !Number.isSafeInteger(claims.nbf ?? 0) || (claims.nbf ?? 0) > now
           || typeof claims.scope !== "string" || !claims.scope.split(/\s+/).includes(scope)) return false;
       let key;
-      if (staging) {
+      if (oauth) {
         const digest = new Uint8Array(await crypto.subtle.digest("SHA-256",encoder.encode(claims.sub)));
         const hex=Array.from(digest,b=>b.toString(16).padStart(2,"0")).join("");
         if(hex!==env.OWNER_SUB_SHA256)return false;
@@ -81,28 +92,34 @@ export function createHandler(fixtures, clock = () => Date.now(), compute = calc
 
   return async function fetch(request, env) {
     const url = new URL(request.url);
+    const resource = url.origin + "/mcp";
     const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
       && env.FIXTURE_BENCHMARK === "true";
     const isolated = url.protocol === "https:" && env.FIXTURE_BENCHMARK === "isolated"
       && url.origin === env.FIXTURE_ORIGIN && url.hostname.startsWith("garmin-native-isolated-");
     const staging=env.AUTH0_STAGING==="true" && url.protocol==="https:" &&
       /^garmin-native-isolated-chatgpt\.[a-z0-9-]+\.workers\.dev$/.test(url.hostname) &&
-      url.origin===env.STAGING_ORIGIN && auth0Issuer(env.AUTH0_ISSUER) &&
-      /^[0-9a-f]{64}$/.test(env.OWNER_SUB_SHA256??"") && !!env.OAUTH_CLIENT_ID;
-    if (!staging && ((!loopback && !isolated) || !env.FIXTURE_PUBLIC_JWK || !env.FIXTURE_KID
+      url.origin===env.STAGING_ORIGIN;
+    const production=url.protocol==="https:" &&
+      /^garmin-synthetic-oauth\.[a-z0-9-]+\.workers\.dev$/.test(url.hostname) &&
+      resource===env.MCP_RESOURCE;
+    const oauth=(staging||production) && auth0Issuer(env.AUTH0_ISSUER) &&
+      /^[0-9a-f]{64}$/.test(env.OWNER_SUB_SHA256??"") &&
+      typeof env.OAUTH_CLIENT_ID==="string" && !!env.OAUTH_CLIENT_ID;
+    const live=production && oauth && env.GARMIN_LIVE_MODE==="true";
+    if (!oauth && ((!loopback && !isolated) || !env.FIXTURE_PUBLIC_JWK || !env.FIXTURE_KID
         || !env.FIXTURE_ISSUER || !env.FIXTURE_CLIENT || !env.FIXTURE_USER)) {
       return new Response(null, {status: 404});
     }
-    const resource = url.origin + "/mcp";
     const metadata = url.origin + metadataPath;
     if (url.pathname === metadataPath && request.method === "GET") {
-      return Response.json({resource, authorization_servers: [staging?env.AUTH0_ISSUER:env.FIXTURE_ISSUER],
+      return Response.json({resource, authorization_servers: [oauth?env.AUTH0_ISSUER:env.FIXTURE_ISSUER],
         scopes_supported: [scope], bearer_methods_supported: ["header"]}, {headers});
     }
     if (url.pathname !== "/mcp") return new Response(null, {status: 404});
     const origin = request.headers.get("Origin");
-    if (origin && origin !== url.origin) return new Response(null, {status: 403});
-    if (!await authorized(request.headers.get("Authorization"), env, resource, staging)) {
+    if (origin !== null && origin !== url.origin) return new Response(null, {status: 403});
+    if (!await authorized(request.headers.get("Authorization"), env, resource, oauth)) {
       return new Response(null, {status: 401, headers: {...headers,
         "www-authenticate": `Bearer resource_metadata="${metadata}", scope="${scope}"`}});
     }
@@ -124,31 +141,42 @@ export function createHandler(fixtures, clock = () => Date.now(), compute = calc
       return Response.json({jsonrpc:"2.0", id:null, error:{code:-32600, message:"Invalid request"}}, {headers});
     }
     if (id === undefined) return new Response(null, {status: 202});
+    if (params !== undefined && (!params || typeof params!=="object" || Array.isArray(params))) {
+      return Response.json({jsonrpc:"2.0", id, error:{code:-32602, message:"Invalid params"}}, {headers});
+    }
     if (method === "initialize") {
       const requested = params?.protocolVersion;
       return reply({protocolVersion: versions.includes(requested) ? requested : versions.at(-1),
-        serverInfo:{name:"Garmin V3 native fixture benchmark", version:"0.0.1"}, capabilities:{tools:{}}});
+        serverInfo:{name:production?"Garmin V3 synthetic Worker":"Garmin V3 native fixture benchmark", version:"0.0.1"}, capabilities:{tools:{}}});
     }
-    if (method === "tools/list") return reply({tools:staging?stagingTools:fixtures.tools});
+    if (method === "tools/list") return reply({tools:live?liveTools:oauth?stagingTools:fixtures.tools});
     if (method === "ping") return reply({});
     if (method === "tools/call") {
       try {
-        const args=params?.arguments ?? {}, schema=(staging?stagingSchemas:schemas).get(params?.name);
+        const args=params?.arguments ?? {}, schema=(live?liveSchemas:oauth?stagingSchemas:schemas).get(params?.name);
         if(!schema||!args||typeof args!=="object"||Array.isArray(args)
           ||Object.keys(args).some(key=>!Object.hasOwn(schema.properties,key))
           ||schema.required.some(key=>!Object.hasOwn(args,key))) throw new Error("Invalid tool arguments.");
         const {response_format, ...calcArgs}=args;
         if (Object.hasOwn(args,"response_format") && !["compatible","structured_only"].includes(response_format))
           throw new Error("Invalid response format.");
-        const result = await compute(params.name,calcArgs,fixtures.data);
-        const compact=staging?response_format==="structured_only":request.headers.get("X-Fixture-Output")==="structured-only";
-        return reply({structuredContent:result, content:compact?[]:[{type:"text", text:JSON.stringify(result)}]});
-      } catch {
-        return reply({isError:true,content:[{type:"text",text:"Invalid tool input or unavailable synthetic data."}]});
+        const result = live
+          ? await liveCompute(params.name,calcArgs,fixtures.data,env.GARMIN_PERSONAL_API_KEY)
+          : await compute(params.name,calcArgs,fixtures.data);
+        const compact=oauth?response_format==="structured_only":request.headers.get("X-Fixture-Output")==="structured-only";
+        const serialized=live||!compact?JSON.stringify(result):null;
+        if (live && encoder.encode(serialized).length>32*1024) {
+          throw new GarminProviderError("Result exceeded the response limit. Narrow the date range.");
+        }
+        return reply({structuredContent:result, content:compact?[]:[{type:"text", text:serialized}]});
+      } catch (error) {
+        const message=live
+          ? error instanceof GarminProviderError?error.message:"Invalid tool input or unavailable Garmin data."
+          : "Invalid tool input or unavailable synthetic data.";
+        return reply({isError:true,content:[{type:"text",text:message}]});
       }
     }
     return Response.json({jsonrpc:"2.0", id, error:{code:-32601, message:"Method not found"}}, {headers});
   };
 }
-import {calculate} from "./calculate.mjs";
 

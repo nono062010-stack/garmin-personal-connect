@@ -1,23 +1,23 @@
 const source = "Synthetic demo data";
-const dayMs = 86400000;
-const iso = time => new Date(time).toISOString().slice(0,10);
+export const dayMs = 86400000;
+export const iso = time => new Date(time).toISOString().slice(0,10);
 const utc = time => new Date(time).toISOString().replace(".000Z","+00:00");
-function date(value) {
+export function date(value) {
   if(typeof value!=="string" || !/^(?!0000)\d{4}-\d{2}-\d{2}$/.test(value)) throw new Error("Invalid date.");
   const time=Date.parse(value+"T00:00:00Z");
   if(!Number.isFinite(time) || iso(time)!==value) throw new Error("Invalid date.");
   return time;
 }
-function range(start,end,max) {
+export function range(start,end,max) {
   const a=date(start), b=date(end);
   if(b<a || (b-a)/dayMs>max) throw new Error("Invalid date range.");
   return [a,b];
 }
-function integer(value,min,max) {
+export function integer(value,min,max) {
   if(!Number.isInteger(value)||value<min||value>max) throw new Error("Invalid numeric input.");
   return value;
 }
-function flag(a,key) {
+export function flag(a,key) {
   if(Object.hasOwn(a,key)&&typeof a[key]!=="boolean") throw new Error("Expected boolean.");
   return a[key]===true;
 }
