@@ -14,4 +14,7 @@ __pycache__/
 **/local-data/
 *.pem
 *.key
+**/fixtures.generated.json
+**/runtime.generated.json
+**/wrangler.fixture-active.toml
 
